@@ -1,6 +1,6 @@
 {
   "name": "html-encrypt",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "type": "module",
   "description": "Password protect a static HTML page without server",
   "bin": "./dist/encrypt.js",
@@ -26,13 +26,13 @@
   "author": "Fabian Klingenberg <klingenberg.fabian@gmx.de> (https://klingenberg.works/)",
   "license": "MIT",
   "dependencies": {
-    "esbuild": "^0.28.1",
+    "esbuild": "^0.28.2",
     "html-minifier-terser": "^7.2.0",
-    "parse5": "^7.3.0"
+    "parse5": "^8.1.1"
   },
   "devDependencies": {
     "@types/html-minifier-terser": "^7.0.2",
-    "@types/node": "^26.1.2",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   }
 }
