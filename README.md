@@ -1,10 +1,10 @@
 # html-encrypt
 
-A zero config (and only optional minifiers as dependencies) to encrypt html files.
+A zero-config tool to encrypt HTML files.
 This is a heavy modified clone of [staticrypt](https://github.com/robinmoisson/staticrypt).
 
 <p align="center">
-  <img src="./login.png">
+  <img src="./login.png" alt="Password prompt for a protected page">
       <br>
   <a class="text-center" href="https://html-encrypt-demo.netlify.app">Live Example</a>
 <p>
@@ -29,7 +29,7 @@ Both `.html` and `.htm` files are supported.
 - You will be asked to enter the Password
 
   <p align="center">
-    <img src="./brute-force.png">
+    <img src="./brute-force.png" alt="Chart comparing estimated password cracking times by length and character set">
     <br>
     <a class="text-center" href="https://www.hivesystems.com/blog/examining-the-lastpass-breach-through-our-password-table">Please consider using a safe password</a>
   <p>
@@ -38,7 +38,14 @@ Both `.html` and `.htm` files are supported.
 
   ```html
   <form method="post">
-    PW: <input type="password" name="" id="" />
+    <label for="password">Password</label>
+    <input
+      type="password"
+      name="password"
+      id="password"
+      autocomplete="current-password"
+      required
+    />
     <button type="submit">Login</button>
   </form>
   ```
@@ -50,6 +57,8 @@ Both `.html` and `.htm` files are supported.
   ```
 
 - You can also add --remove-head in order to remove the content of the head for the output file. This might be needed for some SPAs.
+
+  By default, the original head remains visible and its scripts can run before unlocking. Use this option when the head contains content that should not be public. The original HTML and body attributes also remain visible in either mode, so do not put secrets in them.
 
   ```bash
   npx html-encrypt --remove-head <path/index.html>

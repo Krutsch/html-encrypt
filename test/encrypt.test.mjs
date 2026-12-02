@@ -11,9 +11,10 @@ import { prompt } from "../dist/prompt.js";
 const CLI = resolve("dist/encrypt.js");
 const PASSWORD = "a-long-test-password";
 
-function runCli(args) {
+function runCli(args, input) {
   return spawnSync(process.execPath, [CLI, ...args], {
     encoding: "utf8",
+    input,
   });
 }
 
@@ -58,7 +59,7 @@ test("encrypts .htm files and generated page decrypts with correct password", as
       encryptedPage,
       /@media screen and \(-webkit-min-device-pixel-ratio: 0\)/,
     );
-    assert.match(encryptedPage, /font-size: 16px/);
+    assert.match(encryptedPage, /font-size: max\(1rem, 1em\)/);
 
     const { encryptedMessage, salt } = getEncryptedData(encryptedPage);
     if (!globalThis.crypto) {
@@ -89,6 +90,101 @@ test("encrypts .htm files and generated page decrypts with correct password", as
       }
     }
   });
+});
+
+test("encrypts HTML with uppercase, omitted, or misleading body tags", async () => {
+  const documents = [
+    '<!doctype html><html><head><title>Test</title></head><BODY data-theme="night"><p>private content</p></BODY></html>',
+    "<!doctype html><title>Test</title><p>private content</p>",
+    '<!doctype html><html><head><script>const text = "<body>decoy</body>";</script></head><body><p>private content</p></body></html>',
+  ];
+
+  for (const plaintext of documents) {
+    await withTempDirectory(async (directory) => {
+      const filePath = join(directory, "private.html");
+      await writeFile(filePath, plaintext);
+      const result = runCli([filePath, "-p", PASSWORD, "--no-minify"]);
+      assert.equal(result.status, 0, result.stderr);
+      const encryptedPage = await readFile(filePath, "utf8");
+      assert.doesNotMatch(encryptedPage, /private content/);
+      getEncryptedData(encryptedPage);
+    });
+  }
+});
+
+test("keeps controls disabled until the decryption handler is ready", async () => {
+  await withTempDirectory(async (directory) => {
+    const filePath = join(directory, "private.html");
+    const templatePath = join(directory, "login.html");
+    const plaintext =
+      "<!doctype html><html><body>private content</body></html>";
+    await writeFile(
+      templatePath,
+      '<form><input type="password"><button>Login</button><button disabled>Other</button></form>',
+    );
+
+    for (const customTemplate of [false, true]) {
+      for (const noMinify of [false, true]) {
+        await writeFile(filePath, plaintext);
+        const args = [filePath, "-p", PASSWORD];
+        if (noMinify) args.push("--no-minify");
+        if (customTemplate) args.push("--own-template");
+        const result = runCli(
+          args,
+          customTemplate ? `${templatePath}\n` : undefined,
+        );
+        assert.equal(result.status, 0, result.stderr);
+        const encryptedPage = await readFile(filePath, "utf8");
+        assert.match(
+          encryptedPage,
+          /<input[^>]*type="password"[^>]*disabled[^>]*data-html-encrypt-enable/,
+        );
+        assert.match(
+          encryptedPage,
+          /<button[^>]*disabled[^>]*data-html-encrypt-enable/,
+        );
+        assert.match(encryptedPage, /<noscript/);
+        if (noMinify) assert.match(encryptedPage, /role", "alert"/);
+        if (customTemplate)
+          assert.match(
+            encryptedPage,
+            /<button disabled(?:="")?>Other<\/button>/,
+          );
+      }
+    }
+  });
+});
+
+test("preserves the head by default and removes it when requested", async () => {
+  await withTempDirectory(async (directory) => {
+    const filePath = join(directory, "private.html");
+    const plaintext =
+      "<!doctype html><html><HEAD><title>Public title</title></HEAD><body>private content</body></html>";
+    for (const removeHead of [false, true]) {
+      await writeFile(filePath, plaintext);
+      const args = [filePath, "-p", PASSWORD, "--no-minify"];
+      if (removeHead) args.push("--remove-head");
+      const result = runCli(args);
+      assert.equal(result.status, 0, result.stderr);
+      const encryptedPage = await readFile(filePath, "utf8");
+      assert.equal(encryptedPage.includes("Public title"), !removeHead);
+      if (removeHead) {
+        assert.match(encryptedPage, /<meta charset="utf-8">/);
+        assert.match(encryptedPage, /<title>Geschützte Seite<\/title>/);
+      }
+      assert.doesNotMatch(encryptedPage, /private content/);
+    }
+  });
+});
+
+test("returns a nonzero exit code when the input cannot be read", () => {
+  const result = runCli([
+    "/nonexistent-html-encrypt-input.html",
+    "-p",
+    PASSWORD,
+  ]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /An error occurred/);
 });
 
 test("masks interactive password prompt input", async () => {

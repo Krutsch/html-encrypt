@@ -4,6 +4,7 @@ import { getRandomValues, subtle } from "node:crypto";
 import { join } from "node:path";
 import { minify } from "html-minifier-terser";
 import * as esbuild from "esbuild";
+import { parse, parseFragment, serialize, } from "parse5";
 import { signMessage, hashPassword, HexEncoder, IV_BITS, ENCRYPTION_ALGO, } from "./crypt.js";
 import { prompt } from "./prompt.js";
 const removeHead = process.argv.includes("--remove-head");
@@ -45,10 +46,20 @@ try {
     let htmlContent = await readFile(filePath, "utf-8");
     const encryptedMessage = await encodeWithHashedPassword(htmlContent, await hashPassword(password, salt));
     let cryptJS = await readFile(join(import.meta.dirname, "./crypt.js"), "utf-8");
-    if (removeHead) {
-        htmlContent = htmlContent.replace(/<head([^]*?)>[^]*?<\/head>/, '<head><meta name="viewport" content="width=device-width,initial-scale=1"></head>');
+    const document = parse(htmlContent);
+    const html = document.childNodes.find((node) => node.nodeName === "html");
+    const head = html?.childNodes.find((node) => node.nodeName === "head");
+    const pageBody = html?.childNodes.find((node) => node.nodeName === "body");
+    if (!html || !head || !pageBody) {
+        throw new Error("Could not parse the HTML document.");
     }
-    htmlContent = htmlContent.replace(/<body([^]*?)>[^]*?<\/body>/, `<body$1>
+    if (removeHead) {
+        head.attrs = [];
+        head.childNodes = parseFragment('<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Geschützte Seite</title>').childNodes;
+        for (const child of head.childNodes)
+            child.parentNode = head;
+    }
+    pageBody.childNodes = parseFragment(`
       <script type="module">
         const esm = ({ raw }, ...vals) =>
           URL.createObjectURL(
@@ -60,31 +71,76 @@ try {
 
         const encryptedMsg = "${encryptedMessage}";
         const salt = "${salt}";
-        const main = document.querySelector("main");
+        const form = document.querySelector("form");
+        const input = form.querySelector("input");
+        const card = document.querySelector(".html-encrypt-card");
+        const error = document.createElement("p");
+        error.className = "html-encrypt-error";
+        error.lang = "de";
+        error.setAttribute("role", "alert");
+        error.id = "html-encrypt-error";
+        form.append(error);
+        const originalDescription = input.getAttribute("aria-describedby");
 
-        document.querySelector("form").addEventListener("submit", async (e) => {
+        input.addEventListener("input", () => {
+          error.textContent = "";
+          input.removeAttribute("aria-invalid");
+          if (originalDescription === null) input.removeAttribute("aria-describedby");
+          else input.setAttribute("aria-describedby", originalDescription);
+        });
+        form.addEventListener("submit", async (e) => {
           e.preventDefault();
-          const password = document.querySelector("input").value;
-          const isSuccessful = await handleDecryptionOfPage(
-            password,
-            encryptedMsg,
-            salt
-          );
-          if (!isSuccessful) {
-            main?.classList.remove("shake");
-            main?.offsetWidth;
-            main?.classList.add("shake");
+          const submitter = form.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+          if (submitter?.disabled) return;
+          if (submitter) submitter.disabled = true;
+          try {
+            const isSuccessful = await handleDecryptionOfPage(input.value, encryptedMsg, salt);
+            if (!isSuccessful) {
+              error.textContent = "Das Passwort ist falsch. Bitte versuche es erneut.";
+              input.setAttribute("aria-invalid", "true");
+              input.setAttribute("aria-describedby", [originalDescription, error.id].filter(Boolean).join(" "));
+              card?.classList.remove("shake");
+              card?.offsetWidth;
+              card?.classList.add("shake");
+            }
+          } catch {
+            error.textContent = "Die Seite konnte nicht entsperrt werden. Bitte versuche es erneut.";
+          } finally {
+            if (submitter) submitter.disabled = false;
           }
+        });
+        document.querySelectorAll("[data-html-encrypt-enable]").forEach((control) => {
+          control.disabled = false;
+          control.removeAttribute("data-html-encrypt-enable");
         });
       </script>
       ${body}
+      <noscript lang="de">Zum Entsperren dieser Seite muss JavaScript aktiviert sein.</noscript>
       <link
         rel="preload"
         href="https://cdn.jsdelivr.net/npm/hydro-js"
         as="script"
         crossorigin
       />
-    </body>`);
+    `).childNodes;
+    for (const child of pageBody.childNodes)
+        child.parentNode = pageBody;
+    const disableControls = (node) => {
+        for (const child of node.childNodes) {
+            if (!("tagName" in child))
+                continue;
+            if (["input", "button", "select", "textarea"].includes(child.tagName) &&
+                !child.attrs.some((attribute) => attribute.name === "disabled")) {
+                child.attrs.push({ name: "disabled", value: "" });
+                child.attrs.push({ name: "data-html-encrypt-enable", value: "" });
+            }
+            disableControls(child);
+        }
+    };
+    disableControls(pageBody);
+    document.childNodes = document.childNodes.filter((node) => node.nodeName === "#documentType" || node === html);
+    html.childNodes = [head, pageBody];
+    htmlContent = serialize(document);
     if (!noMinify) {
         htmlContent = await minify(htmlContent, {
             collapseWhitespace: true,
@@ -100,6 +156,7 @@ try {
 }
 catch (error) {
     console.error("An error occurred:", error);
+    process.exitCode = 1;
 }
 function getDefaultBodyTemplate() {
     return `<style>
@@ -112,20 +169,18 @@ function getDefaultBodyTemplate() {
     border-color: #e5e7eb;
   }
   html {
-    height: 100%;
     line-height: 1.5;
-    overflow: hidden;
   }
   body {
     margin: 0;
     display: block;
-    height: 100%;
-    width: 100%;
+    min-block-size: 100%;
+    inline-size: 100%;
     background-color: rgb(17 24 39) !important;
     color: rgb(241 245 249);
+    font-family: "Trebuchet MS", "Segoe UI", sans-serif;
     font-size: 1rem;
-    line-height: 1.5rem;
-    overflow-x: hidden;
+    line-height: 1.5;
   }
   h1 {
     margin: 0;
@@ -166,20 +221,24 @@ function getDefaultBodyTemplate() {
       transform: translateX(0);
     }
   }
-  .shake {
-    animation: shake 2s;
+  @media (prefers-reduced-motion: no-preference) {
+    .shake {
+      animation: shake 2s;
+    }
   }
   .html-encrypt-login {
     display: flex;
-    width: 100%;
-    height: 100%;
-    place-content: center;
-    place-items: center;
+    inline-size: 100%;
+    min-block-size: 100vh;
+    min-block-size: 100dvh;
+    justify-content: center;
+    align-items: safe center;
+    padding: 1.25rem;
   }
   .html-encrypt-card {
     box-sizing: border-box;
-    width: 100%;
-    max-width: 37rem;
+    inline-size: 100%;
+    max-inline-size: 37rem;
     border-radius: 0.25rem;
     background: #1e293b;
     padding: 2.5rem 1.25rem;
@@ -197,13 +256,13 @@ function getDefaultBodyTemplate() {
     display: grid;
   }
   .html-encrypt-label-text {
-    margin-top: 1rem;
-    margin-bottom: 0.375rem;
+    margin-block-start: 1rem;
+    margin-block-end: 0.375rem;
     color: #cbd5e1;
   }
   .html-encrypt-input {
     box-sizing: border-box;
-    width: 100%;
+    inline-size: 100%;
     appearance: none;
     border: 1px solid #94a3b8;
     border-radius: 0.25rem;
@@ -213,12 +272,12 @@ function getDefaultBodyTemplate() {
   }
   .html-encrypt-input:focus-visible {
     border-color: #0d9488;
-    outline: 2px solid transparent;
-    box-shadow: 0 0 0 1px #0891b2;
+    outline: 2px solid #22d3ee;
+    outline-offset: 2px;
   }
   .html-encrypt-button {
-    width: 100%;
-    margin-top: 1rem;
+    inline-size: 100%;
+    margin-block-start: 1rem;
     border: 0;
     border-radius: 0.25rem;
     background: #f1f5f9;
@@ -227,36 +286,35 @@ function getDefaultBodyTemplate() {
     font-weight: 700;
     cursor: pointer;
   }
+  .html-encrypt-button:disabled {
+    cursor: wait;
+    opacity: 0.7;
+  }
   .html-encrypt-button:focus-visible {
     outline: 2px solid #22d3ee;
     outline-offset: 2px;
   }
+  .html-encrypt-error:not(:empty) {
+    margin-block: 1rem 0;
+    color: #fecaca;
+  }
   @media screen and (-webkit-min-device-pixel-ratio: 0) {
     input[type="password"],
     input[type="text"] {
-      font-size: 16px;
+      font-size: max(1rem, 1em);
     }
   }
 </style>
-<script type="module">
-  document.querySelector("input").addEventListener("change", () => {
-    if (document.body.querySelector("input:autofill")) {
-      document.body.querySelector("button").click();
-    }
-  });
-</script>
-<main class="html-encrypt-login">
+<main class="html-encrypt-login" lang="de">
   <div class="html-encrypt-card">
-    <h1 class="html-encrypt-title">Passwort</h1>
-    <form>
-      <label class="html-encrypt-label"
-        ><span class="html-encrypt-label-text"
-          >Bitte gib das Passwort für diese Seite ein.</span
-        >
+    <h1 class="html-encrypt-title">Geschützte Seite</h1>
+    <form method="post">
+      <label class="html-encrypt-label" for="html-encrypt-password"
+        ><span class="html-encrypt-label-text">Passwort</span>
         <input
+          id="html-encrypt-password"
           type="password"
           name="password"
-          aria-label="Password"
           autocomplete="current-password"
           required
           autofocus
